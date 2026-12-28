@@ -309,12 +309,14 @@ struct WindowVisibilityMonitorTests {
         let appCount = 100
         let occluderCount = 1_000
         let appPIDs = (1...appCount).map(pid_t.init)
-        let occluders = (0..<occluderCount).map { index in
-            WindowVisibilityRecord(
+        let occluders: [WindowVisibilityRecord] = (0..<occluderCount).map { index in
+            let x = (index * 37) % 1_800
+            let y = (index * 53) % 1_000
+            return WindowVisibilityRecord(
                 ownerPID: pid_t(appCount + index + 1),
                 bounds: CGRect(
-                    x: (index * 37) % 1_800,
-                    y: (index * 53) % 1_000,
+                    x: x,
+                    y: y,
                     width: 180,
                     height: 140
                 ),
