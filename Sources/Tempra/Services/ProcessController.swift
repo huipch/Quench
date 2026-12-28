@@ -1839,12 +1839,30 @@ actor ProcessController {
     private func synchronizeWatchdog(_ processes: Set<ProcessIdentity>) async throws {
         let stale = try await crashWatchdog.synchronize(processes)
         // Between pulses a stale identity may have a deadline but no stopped entry.
-        discardStaleProcesses(stale)
-        try await crashWatchdog.synchronizeAutomaticResume(automaticResumeIntervals)
+        let staleBackgrounded = discardStaleProcesses(stale)
+        do {
+            try await crashWatchdog.synchronizeAutomaticResume(automaticResumeIntervals)
+        } catch {
+            if !staleBackgrounded.isEmpty {
+                _ = await system.restorePriority(staleBackgrounded)
+            }
+            throw error
+        }
+        if !staleBackgrounded.isEmpty {
+            _ = await system.restorePriority(staleBackgrounded)
+        }
     }
 
-    private func discardStaleProcesses(_ stale: Set<ProcessIdentity>) {
-        guard !stale.isEmpty else { return }
+    @discardableResult
+    private func discardStaleProcesses(
+        _ stale: Set<ProcessIdentity>
+    ) -> Set<ProcessIdentity> {
+        guard !stale.isEmpty else { return [] }
+        let staleBackgrounded = loweredByTempra.values.reduce(
+            into: Set<ProcessIdentity>()
+        ) { removed, processes in
+            removed.formUnion(processes.intersection(stale))
+        }
         for process in stale {
             automaticResumeIntervals.removeValue(forKey: process)
             signalStoppedAt.removeValue(forKey: process)
@@ -1885,6 +1903,7 @@ actor ProcessController {
                 ))
             }
         }
+        return staleBackgrounded
     }
 
     func setStoppedProcesses(

@@ -117,6 +117,46 @@ struct ProcessControllerSchedulingTests {
         #expect(await controller.limitDeadlines.first == nil)
     }
 
+    @Test("Watchdog stale pruning restores dropped lowered processes to sync background state")
+    func watchdogStalePruningSyncsLoweredProcesses() async {
+        let system = RecordingProcessSystem()
+        let watchdog = RecordingProcessCrashWatchdog()
+        let controller = ProcessController(
+            system: system,
+            crashWatchdog: watchdog,
+            frontmostProvider: { nil }
+        )
+        let helper = process(107)
+        let live = process(108)
+        let rule = AppRule(
+            bundleIdentifier: identifier,
+            displayName: identifier,
+            action: .limit,
+            lowersCPUPriority: true,
+            limitPercent: 10
+        )
+
+        _ = await controller.update(
+            targets: [target(
+                processIdentities: [helper, live],
+                launchedAt: oldLaunchDate,
+                cpuPercent: 50
+            )],
+            rules: [identifier: rule],
+            isEnabled: true,
+            revision: 1
+        )
+        #expect(await controller.loweredByTempra[identifier] == [helper, live])
+        #expect(await controller.setStoppedProcesses([helper, live], for: identifier))
+
+        watchdog.reportStale([helper])
+        #expect(await controller.setStoppedProcesses([], for: "other.app"))
+        #expect(await controller.loweredByTempra[identifier] == [live])
+        #expect(system.didAttemptToRestorePriority(helper))
+        #expect(!system.didAttemptToRestorePriority(live))
+        await controller.shutdown()
+    }
+
     @Test("A Spotify-shaped group stops only its expensive renderer")
     func multiProcessLimitStopsOnlyExpensiveRenderer() async {
         let manualClock = ManualProcessControlClock()
