@@ -1,6 +1,6 @@
 # Security policy
 
-Tempra stops, throttles, and deprioritizes processes it does not own, and it installs an
+Quench stops, throttles, and deprioritizes processes it does not own, and it installs an
 administrator helper to reach the ones it cannot touch otherwise. That is a lot of power for a
 menu bar app, so a bug in those paths is worth reporting.
 
@@ -14,13 +14,13 @@ they are.
 | Latest release | Yes |
 | Anything older | No, upgrade first |
 
-Tempra does not auto-update, because the builds are not notarized and there is no signed update
-feed. A security fix reaches you when you download the new DMG from the
-[releases page](https://github.com/AxxzyWasTaken/Tempra/releases/latest), and not before.
+Quench does not auto-update by default, because local and unnotarized builds ship with automatic
+update checks disabled. A security fix reaches you when you download the new DMG from the
+[releases page](https://github.com/huipengcheng/Quench/releases/latest) or rebuild from source, and not before.
 
 ## Reporting a vulnerability
 
-[Open a private security advisory](https://github.com/AxxzyWasTaken/Tempra/security/advisories/new).
+[Open a private security advisory](https://github.com/huipengcheng/Quench/security/advisories/new).
 Only you and the maintainer can see it until a fix ships.
 
 Do not open a public issue for a vulnerability, and do not post details anywhere else before the
@@ -28,7 +28,7 @@ fix is out.
 
 Include:
 
-- The macOS version, the Mac, and the Tempra version or commit.
+- The macOS version, the Mac, and the Quench version or commit.
 - Whether the administrator helper was installed.
 - Steps to reproduce, from a clean install if you can manage it.
 - What the attacker walks away with. Running code, root, stopping a process they should not be
@@ -43,7 +43,7 @@ In scope:
 
 - An unprivileged process gaining root through the administrator helper or its XPC interface.
 - The helper or the guardian acting on a process the caller has no right to control.
-- A process left stopped or deprioritized after Tempra quits, crashes, or gets killed. A stuck
+- A process left stopped or deprioritized after Quench quits, crashes, or gets killed. A stuck
   process is a broken machine.
 - A rule or a signal reaching a protected system process.
 - Code execution through saved preferences, a profile, or a downloaded update.
@@ -51,7 +51,7 @@ In scope:
 
 Out of scope:
 
-- Tempra doing what you configured it to do, including pausing an app that then loses unsaved
+- Quench doing what you configured it to do, including pausing an app that then loses unsaved
   work.
 - The Gatekeeper warning on first launch. That is the missing notarization, and the README
   covers it.

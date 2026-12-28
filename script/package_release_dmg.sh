@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="Tempra"
+APP_NAME="Quench"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_SCRIPT="$ROOT_DIR/script/build_and_run.sh"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 UPDATES_DIR="$DIST_DIR/updates"
 APPCAST_PATH="$UPDATES_DIR/appcast.xml"
-SPARKLE_ACCOUNT="tempra"
+SPARKLE_ACCOUNT="quench"
 SPARKLE_GENERATE_APPCAST="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
 UPLOAD_RELEASE=false
 UNNOTARIZED=false
@@ -116,7 +116,7 @@ if ! $UNNOTARIZED; then
 fi
 
 mkdir -p "$DIST_DIR"
-WORK_DIR="$(mktemp -d "$DIST_DIR/.tempra-release.XXXXXX")"
+WORK_DIR="$(mktemp -d "$DIST_DIR/.quench-release.XXXXXX")"
 cleanup() {
   if [[ -n "${WORK_DIR:-}" ]]; then
     rm -rf "$WORK_DIR"
@@ -230,7 +230,7 @@ mkdir -p "$UPDATES_DIR"
 "$SPARKLE_GENERATE_APPCAST" \
   --account "$SPARKLE_ACCOUNT" \
   --download-url-prefix \
-  "https://github.com/AxxzyWasTaken/Tempra/releases/download/v$APP_VERSION/" \
+  "https://github.com/huipengcheng/Quench/releases/download/v$APP_VERSION/" \
   --maximum-deltas 0 \
   --versions "$APP_BUILD" \
   "$UPDATES_DIR"

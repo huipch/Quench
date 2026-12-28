@@ -1,4 +1,6 @@
-# Contributing to Tempra
+# Contributing to Quench
+
+Quench is a maintained hard fork of [Tempra](https://github.com/AxxzyWasTaken/Tempra) (forked from `v0.4.0`, GPL-3.0).
 
 ## Build and test
 
@@ -27,12 +29,12 @@ is a toolchain binary inside Xcode.app during `swift test` and is useless here.
 
 | Target | Role |
 |---|---|
-| `Tempra` | The menu bar app: AppKit entry point, SwiftUI views, `AppStore` |
-| `TempraPrivilegedHelper` | Root XPC helper for processes owned by other users |
-| `TempraWatchdog` | The launchd process guardian that restores paused processes if the app dies |
-| `TempraSafety` | Shared XPC protocols, the priority controller, and the protected-process policy |
+| `Quench` | The menu bar app: AppKit entry point, SwiftUI views, `AppStore` |
+| `QuenchPrivilegedHelper` | Root XPC helper for processes owned by other users |
+| `QuenchWatchdog` | The launchd process guardian that restores paused processes if the app dies |
+| `QuenchSafety` | Shared XPC protocols, the priority controller, and the protected-process policy |
 
-The test target imports `TempraPrivilegedHelper` and `TempraWatchdog` directly,
+The test target imports `QuenchPrivilegedHelper` and `QuenchWatchdog` directly,
 so root-helper logic is unit-testable without privileges.
 
 ## Writing tests
