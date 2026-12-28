@@ -12,6 +12,15 @@ APP_VERSION="0.4.0"
 APP_BUILD="8"
 SPARKLE_FEED_URL="https://github.com/AxxzyWasTaken/Tempra/releases/latest/download/appcast.xml"
 SPARKLE_PUBLIC_ED_KEY="KSf1SkknxXbBw4qzlfjX+nYI2ebO/LBh+uFMVSyU/ek="
+SPARKLE_ENABLE_AUTOMATIC_CHECKS="${SPARKLE_ENABLE_AUTOMATIC_CHECKS:-false}"
+case "$SPARKLE_ENABLE_AUTOMATIC_CHECKS" in
+  true|false)
+    ;;
+  *)
+    echo "SPARKLE_ENABLE_AUTOMATIC_CHECKS must be true or false." >&2
+    exit 2
+    ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
@@ -180,7 +189,7 @@ cat >"$INFO_PLIST" <<PLIST
   <key>SUPublicEDKey</key>
   <string>$SPARKLE_PUBLIC_ED_KEY</string>
   <key>SUEnableAutomaticChecks</key>
-  <true/>
+  <$SPARKLE_ENABLE_AUTOMATIC_CHECKS/>
   <key>SUVerifyUpdateBeforeExtraction</key>
   <true/>
   <key>SURequireSignedFeed</key>
