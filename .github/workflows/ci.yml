@@ -15,15 +15,9 @@ permissions:
 
 jobs:
   build-and-test:
-    name: build-and-test (${{ matrix.build-system }})
+    name: build-and-test
     runs-on: macos-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # Swift 6.4+ defaults to swiftbuild, older toolchains to native; the two
-        # lay out .build differently, so both must stay green.
-        build-system: [native, swiftbuild]
 
     steps:
       - name: Check out repository
@@ -32,8 +26,20 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
-      - name: Build release configuration
-        run: swift build --configuration release --build-system ${{ matrix.build-system }}
+      # Swift 6.4+ defaults to swiftbuild, older toolchains to native; the two
+      # lay out .build differently, so run both sequentially in a single runner
+      # with a clean .build between them.
+      - name: Build release configuration (native)
+        run: swift build --configuration release --build-system native
 
-      - name: Run tests
-        run: swift test --build-system ${{ matrix.build-system }}
+      - name: Run tests (native)
+        run: swift test --build-system native
+
+      - name: Clean build directory
+        run: rm -rf .build
+
+      - name: Build release configuration (swiftbuild)
+        run: swift build --configuration release --build-system swiftbuild
+
+      - name: Run tests (swiftbuild)
+        run: swift test --build-system swiftbuild
