@@ -25,6 +25,7 @@ esac
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+INSTALL_APP_BUNDLE="${INSTALL_APP_BUNDLE:-/Applications/$APP_NAME.app}"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
@@ -280,9 +281,24 @@ open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
 }
 
+install_app() {
+  stop_running_app
+  if [[ -d "$INSTALL_APP_BUNDLE" ]]; then
+    /usr/bin/rsync -a --delete "$APP_BUNDLE/" "$INSTALL_APP_BUNDLE/"
+    /usr/bin/touch "$INSTALL_APP_BUNDLE"
+  else
+    /usr/bin/ditto "$APP_BUNDLE" "$INSTALL_APP_BUNDLE"
+  fi
+  echo "Installed $INSTALL_APP_BUNDLE"
+  /usr/bin/open -n "$INSTALL_APP_BUNDLE"
+}
+
 case "$MODE" in
   run)
     open_app
+    ;;
+  --install|install)
+    install_app
     ;;
   --build-only|build-only)
     echo "Built $APP_BUNDLE"
@@ -305,7 +321,7 @@ case "$MODE" in
     pgrep -x "$APP_NAME" >/dev/null
     ;;
   *)
-    echo "usage: $0 [run|--build-only|--debug|--logs|--telemetry|--verify]" >&2
+    echo "usage: $0 [run|--install|--build-only|--debug|--logs|--telemetry|--verify]" >&2
     exit 2
     ;;
 esac
