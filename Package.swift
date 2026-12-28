@@ -3,16 +3,16 @@
 import PackageDescription
 
 let package = Package(
-    name: "Tempra",
+    name: "Quench",
     platforms: [
         .macOS("14.2")
     ],
     products: [
-        .executable(name: "Tempra", targets: ["Tempra"]),
-        .executable(name: "TempraWatchdog", targets: ["TempraWatchdog"]),
+        .executable(name: "Quench", targets: ["Quench"]),
+        .executable(name: "QuenchWatchdog", targets: ["QuenchWatchdog"]),
         .executable(
-            name: "TempraPrivilegedHelper",
-            targets: ["TempraPrivilegedHelper"]
+            name: "QuenchPrivilegedHelper",
+            targets: ["QuenchPrivilegedHelper"]
         )
     ],
     dependencies: [
@@ -23,23 +23,23 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "TempraSafety",
+            name: "QuenchSafety",
             linkerSettings: [
                 .linkedFramework("Security")
             ]
         ),
         .target(
-            name: "TempraSensors",
+            name: "QuenchSensors",
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedFramework("IOKit")
             ]
         ),
         .executableTarget(
-            name: "Tempra",
+            name: "Quench",
             dependencies: [
-                "TempraSafety",
-                "TempraSensors",
+                "QuenchSafety",
+                "QuenchSensors",
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             linkerSettings: [
@@ -54,20 +54,20 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "TempraWatchdog",
-            dependencies: ["TempraSafety"]
+            name: "QuenchWatchdog",
+            dependencies: ["QuenchSafety"]
         ),
         .executableTarget(
-            name: "TempraPrivilegedHelper",
-            dependencies: ["TempraSafety"]
+            name: "QuenchPrivilegedHelper",
+            dependencies: ["QuenchSafety"]
         ),
         .testTarget(
-            name: "TempraTests",
+            name: "QuenchTests",
             dependencies: [
-                "Tempra",
-                "TempraSafety",
-                "TempraWatchdog",
-                "TempraPrivilegedHelper",
+                "Quench",
+                "QuenchSafety",
+                "QuenchWatchdog",
+                "QuenchPrivilegedHelper",
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             linkerSettings: [

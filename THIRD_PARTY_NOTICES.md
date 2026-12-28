@@ -1,10 +1,17 @@
 # Third-Party Notices
 
-Tempra's AppleSMC reader is adapted from Daniel Storm's
+## Tempra (GPL-3.0)
+
+Quench is a maintained hard fork of [Tempra](https://github.com/AxxzyWasTaken/Tempra)
+(forked from `v0.4.0`), originally developed by AxxzyWasTaken and distributed under
+the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full GPL-3.0
+license text.
+
+## AppleSMC Reader (MIT License)
+
+Quench's AppleSMC reader is adapted from Daniel Storm's
 [SMC](https://github.com/DanielStormApps/SMC) library, which is
 distributed under the MIT License.
-
-## MIT License
 
 Copyright (c) 2019 Daniel Storm
 
@@ -28,7 +35,7 @@ SOFTWARE.
 
 ## Sparkle
 
-Tempra includes Sparkle 2.9.5. Sparkle provides the software-update system.
+Quench includes Sparkle 2.9.5. Sparkle provides the software-update system.
 The complete Sparkle license and its external license notices are in the
-Sparkle distribution. The Tempra build copies them to
+Sparkle distribution. The Quench build copies them to
 `Contents/Resources/Sparkle-LICENSE.txt`.

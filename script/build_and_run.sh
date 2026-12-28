@@ -2,20 +2,29 @@
 set -euo pipefail
 
 MODE="${1:-run}"
-APP_NAME="Tempra"
-WATCHDOG_NAME="TempraWatchdog"
-PRIVILEGED_HELPER_NAME="TempraPrivilegedHelper"
-LEGACY_APP_NAME="Temper"
-BUNDLE_ID="io.github.temperapp.Temper"
+APP_NAME="Quench"
+WATCHDOG_NAME="QuenchWatchdog"
+PRIVILEGED_HELPER_NAME="QuenchPrivilegedHelper"
+BUNDLE_ID="io.github.huipengcheng.Quench"
 MIN_SYSTEM_VERSION="14.2"
-APP_VERSION="0.4.0"
-APP_BUILD="8"
-SPARKLE_FEED_URL="https://github.com/AxxzyWasTaken/Tempra/releases/latest/download/appcast.xml"
-SPARKLE_PUBLIC_ED_KEY="KSf1SkknxXbBw4qzlfjX+nYI2ebO/LBh+uFMVSyU/ek="
+APP_VERSION="0.4.1"
+APP_BUILD="1"
+SPARKLE_FEED_URL="https://github.com/huipengcheng/Quench/releases/latest/download/appcast.xml"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+SPARKLE_ENABLE_AUTOMATIC_CHECKS="${SPARKLE_ENABLE_AUTOMATIC_CHECKS:-false}"
+case "$SPARKLE_ENABLE_AUTOMATIC_CHECKS" in
+  true|false)
+    ;;
+  *)
+    echo "SPARKLE_ENABLE_AUTOMATIC_CHECKS must be true or false." >&2
+    exit 2
+    ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+INSTALL_APP_BUNDLE="${INSTALL_APP_BUNDLE:-/Applications/$APP_NAME.app}"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"
 APP_RESOURCES="$APP_CONTENTS/Resources"
@@ -82,7 +91,6 @@ stop_running_process() {
 }
 
 stop_running_app() {
-  stop_running_process "$LEGACY_APP_NAME"
   stop_running_process "$APP_NAME"
 }
 
@@ -114,7 +122,7 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
     | /usr/bin/awk '/Apple Development|Developer ID Application/ { print $2; exit }')"
 fi
 if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
-  echo "A real Apple code-signing identity is required for Tempra's privileged helper." >&2
+  echo "A real Apple code-signing identity is required for Quench's privileged helper." >&2
   echo "Set CODE_SIGN_IDENTITY to an Apple Development or Developer ID Application identity." >&2
   exit 1
 fi
@@ -180,7 +188,7 @@ cat >"$INFO_PLIST" <<PLIST
   <key>SUPublicEDKey</key>
   <string>$SPARKLE_PUBLIC_ED_KEY</string>
   <key>SUEnableAutomaticChecks</key>
-  <true/>
+  <$SPARKLE_ENABLE_AUTOMATIC_CHECKS/>
   <key>SUVerifyUpdateBeforeExtraction</key>
   <true/>
   <key>SURequireSignedFeed</key>
@@ -271,9 +279,24 @@ open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
 }
 
+install_app() {
+  stop_running_app
+  if [[ -d "$INSTALL_APP_BUNDLE" ]]; then
+    /usr/bin/rsync -a --delete "$APP_BUNDLE/" "$INSTALL_APP_BUNDLE/"
+    /usr/bin/touch "$INSTALL_APP_BUNDLE"
+  else
+    /usr/bin/ditto "$APP_BUNDLE" "$INSTALL_APP_BUNDLE"
+  fi
+  echo "Installed $INSTALL_APP_BUNDLE"
+  /usr/bin/open -n "$INSTALL_APP_BUNDLE"
+}
+
 case "$MODE" in
   run)
     open_app
+    ;;
+  --install|install)
+    install_app
     ;;
   --build-only|build-only)
     echo "Built $APP_BUNDLE"
@@ -296,7 +319,7 @@ case "$MODE" in
     pgrep -x "$APP_NAME" >/dev/null
     ;;
   *)
-    echo "usage: $0 [run|--build-only|--debug|--logs|--telemetry|--verify]" >&2
+    echo "usage: $0 [run|--install|--build-only|--debug|--logs|--telemetry|--verify]" >&2
     exit 2
     ;;
 esac
