@@ -245,7 +245,10 @@ struct LiveProcessSystemController: ProcessSystemControlling {
 /// `synchronizeBackground` must be told when processes leave the set.
 protocol ProcessBackgroundJournaling: Sendable {
     func prepareBackground(_ processes: Set<ProcessIdentity>) async throws
-    func synchronizeBackground(_ processes: Set<ProcessIdentity>) async throws
+    @discardableResult
+    func synchronizeBackground(
+        _ processes: Set<ProcessIdentity>
+    ) async throws -> Set<ProcessIdentity>
 }
 
 extension ProcessGuardianClient: ProcessBackgroundJournaling {}
@@ -333,23 +336,26 @@ struct RoutedProcessSystemController: ProcessSystemControlling {
             .restorePriority,
             to: privilegedProcesses.union(localProcesses.subtracting(locallyOwned))
         )
-        guard !locallyOwned.isEmpty else { return result }
-        let localResult = await local.restorePriority(locallyOwned)
-        let released = localResult.applied.union(localResult.stale)
-        backgroundedLocally.subtract(released)
-        result.applied.formUnion(localResult.applied)
-        result.stale.formUnion(localResult.stale)
-        result.failed.formUnion(localResult.failed)
-        if result.failureDescription == nil {
-            result.failureDescription = localResult.failureDescription
-        }
-        if !released.isEmpty {
-            do {
-                try await backgroundJournal.synchronizeBackground(backgroundedLocally.current)
-            } catch {
-                // The processes are restored; only the journal is stale, and
-                // the next successful request replaces it.
+        var shouldSynchronizeJournal = backgroundedLocally.needsSynchronization
+        if !locallyOwned.isEmpty {
+            let localResult = await local.restorePriority(locallyOwned)
+            let released = localResult.applied.union(localResult.stale)
+            backgroundedLocally.subtract(released)
+            result.applied.formUnion(localResult.applied)
+            result.stale.formUnion(localResult.stale)
+            result.failed.formUnion(localResult.failed)
+            if result.failureDescription == nil {
+                result.failureDescription = localResult.failureDescription
             }
+            if !released.isEmpty {
+                shouldSynchronizeJournal = true
+            }
+        }
+        if !pruneStaleBackgroundedLocally().isEmpty {
+            shouldSynchronizeJournal = true
+        }
+        if shouldSynchronizeJournal {
+            await synchronizeBackgroundJournal()
         }
         return result
     }
@@ -381,6 +387,9 @@ struct RoutedProcessSystemController: ProcessSystemControlling {
         let (localProcesses, privilegedProcesses) = partition(processes)
         var result = ProcessOperationResult()
         var fallback = privilegedProcesses
+        if !pruneStaleBackgroundedLocally().isEmpty {
+            backgroundedLocally.markSynchronizationPending()
+        }
 
         if !localProcesses.isEmpty {
             do {
@@ -393,14 +402,19 @@ struct RoutedProcessSystemController: ProcessSystemControlling {
                 result.failureDescription = localResult.failureDescription
                 fallback.formUnion(localResult.permissionDenied)
                 let journaledButNotApplied = localProcesses.subtracting(localResult.applied)
-                if !journaledButNotApplied.isEmpty {
-                    try? await backgroundJournal.synchronizeBackground(backgroundedLocally.current)
+                let prunedAfterApply = pruneStaleBackgroundedLocally()
+                if !journaledButNotApplied.isEmpty
+                    || !prunedAfterApply.isEmpty
+                    || backgroundedLocally.needsSynchronization {
+                    await synchronizeBackgroundJournal()
                 }
             } catch {
                 // No journal, no local mutation. The helper has its own
                 // watchdog, so route everything there instead.
                 fallback.formUnion(localProcesses)
             }
+        } else if backgroundedLocally.needsSynchronization {
+            await synchronizeBackgroundJournal()
         }
 
         guard !fallback.isEmpty else {
@@ -417,6 +431,28 @@ struct RoutedProcessSystemController: ProcessSystemControlling {
             result.failureDescription = privilegedResult.failureDescription
         }
         return result
+    }
+
+    @discardableResult
+    private func pruneStaleBackgroundedLocally() -> Set<ProcessIdentity> {
+        backgroundedLocally.removeWhere {
+            !kernelIdentityMatches(LiveProcessSystemController.currentIdentity(for: $0.pid), $0)
+        }
+    }
+
+    private func synchronizeBackgroundJournal() async {
+        let snapshot = backgroundedLocally.snapshotForSynchronization()
+        do {
+            let stale = try await backgroundJournal.synchronizeBackground(snapshot.processes)
+            backgroundedLocally.completeSynchronization(
+                for: snapshot.generation,
+                stale: stale
+            )
+        } catch {
+            // The local set is already updated; remember to replace the
+            // guardian's journal on the next background operation.
+            backgroundedLocally.markSynchronizationPending()
+        }
     }
 
     func terminate(_ processes: Set<ProcessIdentity>) async -> ProcessOperationResult {
@@ -517,6 +553,8 @@ struct RoutedProcessSystemController: ProcessSystemControlling {
 final class LockedProcessSet: @unchecked Sendable {
     private let lock = NSLock()
     private var processes: Set<ProcessIdentity> = []
+    private var generation: UInt64 = 0
+    private var synchronizationPending = false
 
     var current: Set<ProcessIdentity> {
         lock.lock()
@@ -524,19 +562,78 @@ final class LockedProcessSet: @unchecked Sendable {
         return processes
     }
 
+    var needsSynchronization: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return synchronizationPending
+    }
+
     func intersection(_ other: Set<ProcessIdentity>) -> Set<ProcessIdentity> {
         current.intersection(other)
     }
 
     func formUnion(_ other: Set<ProcessIdentity>) {
+        guard !other.isEmpty else { return }
         lock.lock()
+        let beforeCount = processes.count
         processes.formUnion(other)
+        if processes.count != beforeCount {
+            generation &+= 1
+        }
         lock.unlock()
     }
 
     func subtract(_ other: Set<ProcessIdentity>) {
+        guard !other.isEmpty else { return }
         lock.lock()
+        let beforeCount = processes.count
         processes.subtract(other)
+        if processes.count != beforeCount {
+            generation &+= 1
+        }
+        lock.unlock()
+    }
+
+    func removeWhere(
+        _ predicate: (ProcessIdentity) -> Bool
+    ) -> Set<ProcessIdentity> {
+        lock.lock()
+        defer { lock.unlock() }
+        let removed = processes.filter(predicate)
+        if !removed.isEmpty {
+            processes.subtract(removed)
+            generation &+= 1
+        }
+        return removed
+    }
+
+    func markSynchronizationPending() {
+        lock.lock()
+        synchronizationPending = true
+        generation &+= 1
+        lock.unlock()
+    }
+
+    func snapshotForSynchronization() -> (
+        processes: Set<ProcessIdentity>,
+        generation: UInt64
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (processes, generation)
+    }
+
+    func completeSynchronization(
+        for snapshotGeneration: UInt64,
+        stale: Set<ProcessIdentity>
+    ) {
+        lock.lock()
+        if !stale.isEmpty {
+            processes.subtract(stale)
+        }
+        if generation == snapshotGeneration {
+            synchronizationPending = false
+        }
         lock.unlock()
     }
 }

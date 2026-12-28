@@ -492,6 +492,54 @@ struct ProcessControllerSchedulingTests {
         await controller.shutdown()
     }
 
+    @Test("Applying lower priority restores retired lowered processes instead of dropping them")
+    func applyLowerPriorityRestoresRetiredLoweredProcesses() async {
+        let system = RecordingProcessSystem()
+        let exited = process(226)
+        let live = process(227)
+        let rule = AppRule(
+            bundleIdentifier: identifier,
+            displayName: identifier,
+            action: .none,
+            lowersCPUPriority: true
+        )
+        let controller = ProcessController(
+            system: system,
+            crashWatchdog: RecordingProcessCrashWatchdog(),
+            frontmostProvider: { nil }
+        )
+
+        let initial = await controller.update(
+            targets: [target(
+                processIdentities: [exited, live],
+                launchedAt: oldLaunchDate
+            )],
+            rules: [identifier: rule],
+            isEnabled: true,
+            revision: 1
+        )
+        #expect(initial.statuses[identifier] == .lowerPriority)
+        #expect(await controller.loweredByTempra[identifier] == [exited, live])
+
+        // Fail reconciliation's restore once so `applyLowerPriority` still sees
+        // `exited` in `loweredByTempra` and retries restoring it.
+        system.failPriorityRestore(for: exited, attempts: 1)
+        let updated = await controller.update(
+            targets: [target(
+                processIdentities: [live],
+                launchedAt: oldLaunchDate
+            )],
+            rules: [identifier: rule],
+            isEnabled: true,
+            revision: 2
+        )
+
+        #expect(updated.statuses[identifier] == .lowerPriority)
+        #expect(system.priorityRestoreAttemptCount(for: exited) == 2)
+        #expect(await controller.loweredByTempra[identifier] == [live])
+        await controller.shutdown()
+    }
+
     @Test("An active download helper joins the limit when the target requires it")
     func activeDownloadHelperRemainsLimitable() async {
         let manualClock = ManualProcessControlClock()
@@ -4300,6 +4348,10 @@ private final class RecordingProcessSystem: ProcessSystemControlling, @unchecked
 
     func didAttemptToRestorePriority(_ process: ProcessIdentity) -> Bool {
         withLock { priorityRestoreAttempts.contains { $0.contains(process) } }
+    }
+
+    func priorityRestoreAttemptCount(for process: ProcessIdentity) -> Int {
+        withLock { priorityRestoreAttempts.count { $0.contains(process) } }
     }
 
     func didApplyLimitPriority(to process: ProcessIdentity) -> Bool {

@@ -22,6 +22,7 @@ private struct GuardianAutomaticResumeState {
 
 final class ProcessGuardianStateController: @unchecked Sendable {
     typealias Clock = @Sendable () -> UInt64
+    typealias ProcessIdentityProvider = @Sendable (pid_t) -> WatchdogProcessIdentity?
 
     private static let recoveryAttempts = 3
     private static let recoveryRetryMicroseconds: useconds_t = 100_000
@@ -37,6 +38,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
     private let journalStore: ProcessGuardianJournalStore
     private let clock: Clock
     private let leaseDurationNanoseconds: UInt64
+    private let currentIdentityProvider: ProcessIdentityProvider
     private let guardianInstanceID = UUID()
     private let logger = Logger(
         subsystem: ProcessGuardianProtocol.applicationIdentifier,
@@ -60,11 +62,15 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         journalStore: ProcessGuardianJournalStore,
         clock: @escaping Clock = { DispatchTime.now().uptimeNanoseconds },
         leaseDurationNanoseconds: UInt64 =
-            ProcessGuardianProtocol.leaseDurationMilliseconds * 1_000_000
+            ProcessGuardianProtocol.leaseDurationMilliseconds * 1_000_000,
+        currentIdentityProvider: @escaping ProcessIdentityProvider = {
+            ProcessGuardianStateController.currentIdentity(for: $0)
+        }
     ) {
         self.journalStore = journalStore
         self.clock = clock
         self.leaseDurationNanoseconds = leaseDurationNanoseconds
+        self.currentIdentityProvider = currentIdentityProvider
 
         do {
             let loaded = try journalStore.load()
@@ -86,11 +92,13 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         let result = Self.resumeWithRetries(
             Set(journalState.trackedProcesses),
             attempts: Self.recoveryAttempts,
-            retryMicroseconds: Self.recoveryRetryMicroseconds
+            retryMicroseconds: Self.recoveryRetryMicroseconds,
+            currentIdentity: currentIdentityProvider
         )
         let unresolved = result.failed
         let unresolvedBackgrounded = Self.restorePriorities(
-            currentBackgroundedProcesses()
+            currentBackgroundedProcesses(),
+            currentIdentity: currentIdentityProvider
         ).failed
         do {
             if unresolved.isEmpty, unresolvedBackgrounded.isEmpty {
@@ -190,7 +198,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
 
         guard request.isValid,
               Int32(connectionPID) == request.owner.pid,
-              Self.currentIdentity(for: connectionPID) == request.owner else {
+              currentIdentityProvider(connectionPID) == request.owner else {
             return failure(
                 request,
                 code: .invalidRequest,
@@ -304,7 +312,11 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         let desired = desiredClassification.applied
         let tracked = Set(journalState.trackedProcesses)
         let removed = tracked.subtracting(desired)
-        let restoration = Self.applySignal(SIGCONT, to: removed)
+        let restoration = Self.applySignal(
+            SIGCONT,
+            to: removed,
+            currentIdentity: currentIdentityProvider
+        )
         let retained = desired.union(restoration.failed)
         let intervals = currentAutomaticResumeIntervals().filter {
             retained.contains($0.key)
@@ -413,7 +425,11 @@ final class ProcessGuardianStateController: @unchecked Sendable {
             )
         }
 
-        let signalResult = Self.applySignal(SIGSTOP, to: classified.applied)
+        let signalResult = Self.applySignal(
+            SIGSTOP,
+            to: classified.applied,
+            currentIdentity: currentIdentityProvider
+        )
         let stopped = signalResult.applied
         let retained = priorTracked.union(stopped)
         let retainedIntervals = proposedIntervals.filter {
@@ -461,7 +477,11 @@ final class ProcessGuardianStateController: @unchecked Sendable {
             )
         }
 
-        let result = Self.applySignal(SIGCONT, to: requested)
+        let result = Self.applySignal(
+            SIGCONT,
+            to: requested,
+            currentIdentity: currentIdentityProvider
+        )
         let resolved = result.applied.union(result.stale)
         let retained = tracked.subtracting(resolved)
         let intervals = currentAutomaticResumeIntervals().filter {
@@ -513,7 +533,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
             )
         }
 
-        var backgrounded = currentBackgroundedProcesses()
+        var backgrounded = liveBackgroundedProcesses()
         var result = GuardianOperationResult(stale: classified.stale)
         for process in classified.applied {
             if backgrounded[process] != nil {
@@ -524,7 +544,11 @@ final class ProcessGuardianStateController: @unchecked Sendable {
                 backgrounded[process] = try Self.priorityController.state(for: process.pid)
                 result.applied.insert(process)
             } catch {
-                result.failed.insert(process)
+                if currentIdentityProvider(process.pid) != process {
+                    result.stale.insert(process)
+                } else {
+                    result.failed.insert(process)
+                }
             }
         }
         do {
@@ -558,10 +582,17 @@ final class ProcessGuardianStateController: @unchecked Sendable {
                 message: "The process guardian session owner is unavailable."
             )
         }
-        let desired = classifyForTracking(Set(request.processes), owner: owner).applied
+        let desiredClassification = classifyForTracking(
+            Set(request.processes),
+            owner: owner
+        )
+        let desired = desiredClassification.applied
         let current = currentBackgroundedProcesses()
         let removed = current.filter { !desired.contains($0.key) }
-        let restoration = Self.restorePriorities(removed)
+        let restoration = Self.restorePriorities(
+            removed,
+            currentIdentity: currentIdentityProvider
+        )
         var retained = current.filter { desired.contains($0.key) }
         retained.merge(restoration.failed, uniquingKeysWith: { _, failed in failed })
         do {
@@ -582,8 +613,14 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         var result = GuardianOperationResult()
         result.applied = Set(retained.keys).intersection(desired)
             .union(restoration.applied)
-        result.stale = restoration.stale
-        result.failed = Set(restoration.failed.keys)
+        result.failed = desiredClassification.failed.union(restoration.failed.keys)
+        result.stale = desiredClassification.stale
+        let reportedPIDs = Set(result.applied.map(\.pid))
+            .union(result.stale.map(\.pid))
+            .union(result.failed.map(\.pid))
+        result.stale.formUnion(restoration.stale.filter {
+            !reportedPIDs.contains($0.pid)
+        })
         return resultResponse(request, result: result)
     }
 
@@ -596,11 +633,12 @@ final class ProcessGuardianStateController: @unchecked Sendable {
     }
 
     private static func restorePriorities(
-        _ processes: [WatchdogProcessIdentity: ProcessPriorityPolicyState]
+        _ processes: [WatchdogProcessIdentity: ProcessPriorityPolicyState],
+        currentIdentity: ProcessIdentityProvider
     ) -> PriorityRestorationResult {
         var result = PriorityRestorationResult()
         for (process, original) in processes {
-            guard currentIdentity(for: process.pid) == process else {
+            guard currentIdentity(process.pid) == process else {
                 result.stale.insert(process)
                 continue
             }
@@ -638,7 +676,8 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         let result = Self.resumeWithRetries(
             tracked,
             attempts: Self.recoveryAttempts,
-            retryMicroseconds: Self.recoveryRetryMicroseconds
+            retryMicroseconds: Self.recoveryRetryMicroseconds,
+            currentIdentity: currentIdentityProvider
         )
         let unresolved = result.failed
         let intervals = currentAutomaticResumeIntervals().filter {
@@ -648,7 +687,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
             try persistCurrentSession(
                 tracked: unresolved,
                 automaticResumeIntervals: intervals,
-                backgrounded: currentBackgroundedProcesses()
+                backgrounded: liveBackgroundedProcesses()
             )
             automaticResumeStates = automaticResumeStates.filter {
                 unresolved.contains($0.key)
@@ -680,13 +719,17 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         var result = Self.resumeWithRetries(
             tracked,
             attempts: Self.recoveryAttempts,
-            retryMicroseconds: Self.recoveryRetryMicroseconds
+            retryMicroseconds: Self.recoveryRetryMicroseconds,
+            currentIdentity: currentIdentityProvider
         )
         let unresolved = result.failed
         let intervals = currentAutomaticResumeIntervals().filter {
             unresolved.contains($0.key)
         }
-        let priorityResult = Self.restorePriorities(currentBackgroundedProcesses())
+        let priorityResult = Self.restorePriorities(
+            currentBackgroundedProcesses(),
+            currentIdentity: currentIdentityProvider
+        )
         result.applied.formUnion(priorityResult.applied)
         result.stale.formUnion(priorityResult.stale)
         result.failed.formUnion(priorityResult.failed.keys)
@@ -802,7 +845,8 @@ final class ProcessGuardianStateController: @unchecked Sendable {
             let result = Self.resumeWithRetries(
                 processesToResume,
                 attempts: Self.recoveryAttempts,
-                retryMicroseconds: 10_000
+                retryMicroseconds: 10_000,
+                currentIdentity: currentIdentityProvider
             )
             if !result.failed.isEmpty {
                 _ = recoverAll(resetSession: true)
@@ -836,7 +880,11 @@ final class ProcessGuardianStateController: @unchecked Sendable {
                 : nil
         })
         if !processesToStop.isEmpty {
-            let result = Self.applySignal(SIGSTOP, to: processesToStop)
+            let result = Self.applySignal(
+                SIGSTOP,
+                to: processesToStop,
+                currentIdentity: currentIdentityProvider
+            )
             if !result.failed.isEmpty {
                 _ = recoverAll(resetSession: true)
                 invalidateConnection?()
@@ -910,7 +958,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
     ) -> GuardianOperationResult {
         var result = GuardianOperationResult()
         for process in processes {
-            guard Self.currentIdentity(for: process.pid) == process else {
+            guard currentIdentityProvider(process.pid) == process else {
                 result.stale.insert(process)
                 continue
             }
@@ -932,7 +980,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
     ) -> GuardianOperationResult {
         var result = GuardianOperationResult()
         for process in processes {
-            guard Self.currentIdentity(for: process.pid) == process else {
+            guard currentIdentityProvider(process.pid) == process else {
                 result.stale.insert(process)
                 continue
             }
@@ -969,7 +1017,7 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         backgrounded: [WatchdogProcessIdentity: ProcessPriorityPolicyState]? = nil,
         request: ProcessGuardianRequest
     ) throws {
-        let backgrounded = backgrounded ?? currentBackgroundedProcesses()
+        let backgrounded = backgrounded ?? liveBackgroundedProcesses()
         let state: ProcessGuardianJournalState
         if tracked.isEmpty, backgrounded.isEmpty {
             guard automaticResumeIntervals.isEmpty else {
@@ -995,6 +1043,13 @@ final class ProcessGuardianStateController: @unchecked Sendable {
         Dictionary(uniqueKeysWithValues: journalState.backgroundedProcesses.map {
             ($0.process, $0.originalPriority)
         })
+    }
+
+    private func liveBackgroundedProcesses()
+        -> [WatchdogProcessIdentity: ProcessPriorityPolicyState] {
+        currentBackgroundedProcesses().filter { process, _ in
+            currentIdentityProvider(process.pid) == process
+        }
     }
 
     private func persistCurrentSession(
@@ -1071,12 +1126,17 @@ final class ProcessGuardianStateController: @unchecked Sendable {
     private static func resumeWithRetries(
         _ processes: Set<WatchdogProcessIdentity>,
         attempts: Int,
-        retryMicroseconds: useconds_t
+        retryMicroseconds: useconds_t,
+        currentIdentity: ProcessIdentityProvider
     ) -> GuardianOperationResult {
         var aggregate = GuardianOperationResult()
         var unresolved = processes
         for attempt in 0..<max(1, attempts) where !unresolved.isEmpty {
-            let result = applySignal(SIGCONT, to: unresolved)
+            let result = applySignal(
+                SIGCONT,
+                to: unresolved,
+                currentIdentity: currentIdentity
+            )
             aggregate.applied.formUnion(result.applied)
             aggregate.stale.formUnion(result.stale)
             unresolved = result.failed
@@ -1090,11 +1150,12 @@ final class ProcessGuardianStateController: @unchecked Sendable {
 
     private static func applySignal(
         _ signal: Int32,
-        to processes: Set<WatchdogProcessIdentity>
+        to processes: Set<WatchdogProcessIdentity>,
+        currentIdentity: ProcessIdentityProvider
     ) -> GuardianOperationResult {
         var result = GuardianOperationResult()
         for process in processes {
-            guard currentIdentity(for: process.pid) == process else {
+            guard currentIdentity(process.pid) == process else {
                 result.stale.insert(process)
                 continue
             }

@@ -1330,7 +1330,6 @@ actor ProcessController {
         guard workIsCurrent else { return false }
         let identifier = app.bundleIdentifier
         var existing = loweredByTempra[identifier, default: []]
-            .intersection(app.processIdentities)
         var protectedProcesses = latencySensitiveProcesses(for: app)
         protectedProcesses.formUnion(
             downloadProtectedProcesses[identifier, default: []]
@@ -1345,11 +1344,11 @@ actor ProcessController {
             let restoreResult = await system.restorePriority(noLongerDesired)
             existing.subtract(restoreResult.applied.union(restoreResult.stale))
             guard workIsCurrent else {
-                loweredByTempra[identifier] = existing
+                setLoweredProcesses(existing, for: identifier)
                 return false
             }
             guard restoreResult.failed.isEmpty else {
-                loweredByTempra[identifier] = existing.union(restoreResult.failed)
+                setLoweredProcesses(existing.union(restoreResult.failed), for: identifier)
                 await markUnavailable(
                     identifier,
                     detail: restoreResult.failureDescription
@@ -1359,16 +1358,17 @@ actor ProcessController {
             }
         }
 
-        let result = await system.lowerPriority(
-            desired.subtracting(existing)
-        )
+        let processesToLower = desired.subtracting(existing)
+        let result = processesToLower.isEmpty
+            ? ProcessOperationResult()
+            : await system.lowerPriority(processesToLower)
         if !workIsCurrent {
-            loweredByTempra[identifier] = existing.union(result.applied)
+            setLoweredProcesses(existing.union(result.applied), for: identifier)
             return false
         }
         guard result.failed.isEmpty else {
             let rollback = await system.restorePriority(existing.union(result.applied))
-            loweredByTempra[identifier] = rollback.failed
+            setLoweredProcesses(rollback.failed, for: identifier)
             await markUnavailable(
                 identifier,
                 detail: result.failureDescription
@@ -1378,12 +1378,19 @@ actor ProcessController {
         }
 
         let backgrounded = existing.union(result.applied).intersection(desired)
-        if backgrounded.isEmpty {
+        setLoweredProcesses(backgrounded, for: identifier)
+        return true
+    }
+
+    private func setLoweredProcesses(
+        _ processes: Set<ProcessIdentity>,
+        for identifier: String
+    ) {
+        if processes.isEmpty {
             loweredByTempra.removeValue(forKey: identifier)
         } else {
-            loweredByTempra[identifier] = backgrounded
+            loweredByTempra[identifier] = processes
         }
-        return true
     }
 
     func stopProcesses(
@@ -1548,7 +1555,9 @@ actor ProcessController {
                 .subtracting(current)
             if !retiredBackgrounded.isEmpty {
                 let result = await system.restorePriority(retiredBackgrounded)
-                loweredByTempra[identifier]?.subtract(result.applied.union(result.stale))
+                let remaining = loweredByTempra[identifier, default: []]
+                    .subtracting(result.applied.union(result.stale))
+                setLoweredProcesses(remaining, for: identifier)
                 guard workIsCurrent else { return }
             }
         }

@@ -218,6 +218,135 @@ struct ProcessSystemControllerTests {
         #expect(try !ProcessPriorityController().state(for: pid).isBackgrounded)
     }
 
+    @Test("Lowering a new process prunes exited locally backgrounded processes and syncs the journal")
+    func loweringNewProcessPrunesExitedBackgroundedProcesses() async throws {
+        let exited = Process()
+        exited.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        exited.arguments = ["10"]
+        try exited.run()
+        defer { stopSleeper(exited) }
+        let exitedIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: exited.processIdentifier)
+        )
+
+        let live = Process()
+        live.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        live.arguments = ["10"]
+        try live.run()
+        defer { stopSleeper(live) }
+        let liveIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: live.processIdentifier)
+        )
+
+        let journal = RecordingBackgroundJournal()
+        let controller = RoutedProcessSystemController(backgroundJournal: journal)
+
+        let first = await controller.lowerPriority([exitedIdentity])
+        #expect(first.applied == [exitedIdentity])
+        #expect(journal.synchronized.isEmpty)
+
+        stopSleeper(exited)
+
+        let second = await controller.lowerPriority([liveIdentity])
+        #expect(second.applied == [liveIdentity])
+        #expect(journal.synchronized == [[liveIdentity]])
+
+        let restored = await controller.restorePriority([liveIdentity])
+        #expect(restored.applied == [liveIdentity])
+        #expect(journal.synchronized == [[liveIdentity], []])
+    }
+
+    @Test("A failed background sync is retried on the next background operation")
+    func failedBackgroundSyncRetriesOnNextBackgroundOperation() async throws {
+        let first = Process()
+        first.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        first.arguments = ["10"]
+        try first.run()
+        defer { stopSleeper(first) }
+        let firstIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: first.processIdentifier)
+        )
+
+        let second = Process()
+        second.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        second.arguments = ["10"]
+        try second.run()
+        defer { stopSleeper(second) }
+        let secondIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: second.processIdentifier)
+        )
+
+        let journal = RecordingBackgroundJournal()
+        let controller = RoutedProcessSystemController(backgroundJournal: journal)
+
+        _ = await controller.lowerPriority([firstIdentity])
+        journal.synchronizeError = ProcessGuardianClientError.timedOut
+        let restored = await controller.restorePriority([firstIdentity])
+        #expect(restored.applied == [firstIdentity])
+        #expect(journal.synchronized.isEmpty)
+
+        journal.synchronizeError = nil
+        let lowered = await controller.lowerPriority([secondIdentity])
+        #expect(lowered.applied == [secondIdentity])
+        #expect(journal.synchronized == [[secondIdentity]])
+    }
+
+    @Test("Stale identities reported by background synchronization are dropped locally")
+    func staleIdentitiesFromBackgroundSyncAreDroppedLocally() async throws {
+        let first = Process()
+        first.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        first.arguments = ["10"]
+        try first.run()
+        defer { stopSleeper(first) }
+        let firstIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: first.processIdentifier)
+        )
+
+        let second = Process()
+        second.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        second.arguments = ["10"]
+        try second.run()
+        defer { stopSleeper(second) }
+        let secondIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: second.processIdentifier)
+        )
+
+        let third = Process()
+        third.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        third.arguments = ["10"]
+        try third.run()
+        defer { stopSleeper(third) }
+        let thirdIdentity = try #require(
+            LiveProcessSystemController.currentIdentity(for: third.processIdentifier)
+        )
+
+        let journal = RecordingBackgroundJournal()
+        let controller = RoutedProcessSystemController(backgroundJournal: journal)
+
+        _ = await controller.lowerPriority([firstIdentity, secondIdentity])
+        journal.staleOnSynchronize = [secondIdentity]
+        let restoredFirst = await controller.restorePriority([firstIdentity])
+        #expect(restoredFirst.applied == [firstIdentity])
+
+        journal.staleOnSynchronize = []
+        _ = await controller.lowerPriority([thirdIdentity])
+        let restoredThird = await controller.restorePriority([thirdIdentity])
+        #expect(restoredThird.applied == [thirdIdentity])
+        #expect(journal.synchronized.last == [])
+    }
+
+    private func stopSleeper(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        _ = kill(pid, SIGCONT)
+        process.terminate()
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        while (process.isRunning || LiveProcessSystemController.currentIdentity(for: pid) != nil),
+              DispatchTime.now().uptimeNanoseconds < deadline {
+            usleep(1_000)
+        }
+    }
+
     private func eventuallyStatus(
         of pid: pid_t,
         isStopped expectedStatus: Bool
@@ -239,6 +368,8 @@ private final class RecordingBackgroundJournal: ProcessBackgroundJournaling, @un
     private var synchronizedRecord: [Set<ProcessIdentity>] = []
     private var backgroundedAtPrepare: [Bool] = []
     var prepareError: (any Error)?
+    var synchronizeError: (any Error)?
+    var staleOnSynchronize: Set<ProcessIdentity> = []
 
     var prepared: [Set<ProcessIdentity>] {
         lock.lock(); defer { lock.unlock() }
@@ -265,8 +396,13 @@ private final class RecordingBackgroundJournal: ProcessBackgroundJournaling, @un
         record { preparedRecord.append(processes); backgroundedAtPrepare.append(anyBackgrounded) }
     }
 
-    func synchronizeBackground(_ processes: Set<ProcessIdentity>) async throws {
+    @discardableResult
+    func synchronizeBackground(
+        _ processes: Set<ProcessIdentity>
+    ) async throws -> Set<ProcessIdentity> {
+        if let synchronizeError { throw synchronizeError }
         record { synchronizedRecord.append(processes) }
+        return staleOnSynchronize
     }
 
     private func record(_ mutation: () -> Void) {

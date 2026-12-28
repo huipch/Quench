@@ -8,6 +8,8 @@ struct ProcessGuardianProtectionState: Equatable, Sendable {
     private(set) var guardianInstanceID: UUID?
     private(set) var protectedProcesses: Set<ProcessIdentity> = []
     private(set) var restoredProcesses: Set<ProcessIdentity> = []
+    private(set) var backgroundedProcesses: Set<ProcessIdentity> = []
+    private(set) var restoredBackgroundedProcesses: Set<ProcessIdentity> = []
     private(set) var connectionRecoveryIsPending = false
 
     mutating func connected(to instanceID: UUID) {
@@ -16,12 +18,14 @@ struct ProcessGuardianProtectionState: Equatable, Sendable {
         if guardianChanged || connectionRecoveryIsPending {
             restoredProcesses.formUnion(protectedProcesses)
             protectedProcesses.removeAll()
+            restoredBackgroundedProcesses.formUnion(backgroundedProcesses)
+            backgroundedProcesses.removeAll()
         }
         connectionRecoveryIsPending = false
     }
 
     mutating func connectionLost() {
-        if !protectedProcesses.isEmpty {
+        if !protectedProcesses.isEmpty || !backgroundedProcesses.isEmpty {
             connectionRecoveryIsPending = true
         }
     }
@@ -59,10 +63,51 @@ struct ProcessGuardianProtectionState: Equatable, Sendable {
         restoredProcesses.subtract(protectedProcesses)
     }
 
+    mutating func preparedBackground(
+        _ requested: Set<ProcessIdentity>,
+        stale: Set<ProcessIdentity>
+    ) {
+        let guarded = requested.subtracting(stale)
+        let guardedPIDs = Set(guarded.map(\.pid))
+        backgroundedProcesses = backgroundedProcesses.filter {
+            !guardedPIDs.contains($0.pid)
+        }
+        backgroundedProcesses.formUnion(guarded)
+        restoredBackgroundedProcesses = restoredBackgroundedProcesses.filter {
+            !guardedPIDs.contains($0.pid)
+        }
+    }
+
+    func processesRequiringBackgroundPreparation(
+        from requested: Set<ProcessIdentity>
+    ) -> Set<ProcessIdentity> {
+        guard !connectionRecoveryIsPending else { return requested }
+        return requested.subtracting(backgroundedProcesses)
+    }
+
+    func requiresBackgroundSynchronization(
+        with requested: Set<ProcessIdentity>
+    ) -> Bool {
+        guardianInstanceID == nil
+            || connectionRecoveryIsPending
+            || !restoredBackgroundedProcesses.isEmpty
+            || backgroundedProcesses != requested
+    }
+
+    mutating func synchronizedBackground(
+        _ requested: Set<ProcessIdentity>,
+        stale: Set<ProcessIdentity>
+    ) {
+        backgroundedProcesses = requested.subtracting(stale)
+        restoredBackgroundedProcesses.removeAll()
+    }
+
     mutating func disarmed() {
         protectedProcesses.removeAll()
         restoredProcesses.removeAll()
-        connectionRecoveryIsPending = false
+        if backgroundedProcesses.isEmpty {
+            connectionRecoveryIsPending = false
+        }
     }
 }
 
@@ -556,7 +601,6 @@ actor ProcessGuardianClient {
     private var cachedPeerRequirement: String?
     private var protectionState = ProcessGuardianProtectionState()
     private var automaticResumeIntervals: [ProcessIdentity: TimeInterval] = [:]
-    private var backgroundedProcesses: Set<ProcessIdentity> = []
 
     init(requestTimeout: Duration = .seconds(4)) {
         self.requestTimeout = requestTimeout
@@ -642,27 +686,36 @@ actor ProcessGuardianClient {
     /// the app backgrounds them locally. Must succeed before any local
     /// setpriority call so a crash between the two leaves nothing unguarded.
     func prepareBackground(_ processes: Set<ProcessIdentity>) async throws {
-        let processesToPrepare = processes.subtracting(backgroundedProcesses)
+        let processesToPrepare = protectionState.processesRequiringBackgroundPreparation(
+            from: processes
+        )
         guard !processesToPrepare.isEmpty else { return }
         let response = try await perform(.prepareBackground, processes: processesToPrepare)
         let mapped = try mappedOperationState(response, among: processesToPrepare)
         try requireSuccessfulStateResponse(response)
-        backgroundedProcesses.formUnion(processesToPrepare.subtracting(mapped.stale))
+        protectionState.preparedBackground(processesToPrepare, stale: mapped.stale)
     }
 
     /// Tells the guardian which processes are still backgrounded by Tempra.
     /// The guardian restores anything that dropped out of the set.
-    func synchronizeBackground(_ processes: Set<ProcessIdentity>) async throws {
-        guard processes != backgroundedProcesses
-                || protectionState.guardianInstanceID == nil
-                || protectionState.connectionRecoveryIsPending else {
-            return
+    @discardableResult
+    func synchronizeBackground(
+        _ processes: Set<ProcessIdentity>
+    ) async throws -> Set<ProcessIdentity> {
+        guard protectionState.requiresBackgroundSynchronization(with: processes) else {
+            return []
         }
-        let known = processes.union(backgroundedProcesses)
+        let known = processes
+            .union(protectionState.backgroundedProcesses)
+            .union(protectionState.restoredBackgroundedProcesses)
         let response = try await perform(.synchronizeBackground, processes: processes)
         let mapped = try mappedOperationState(response, among: known)
         try requireSuccessfulStateResponse(response)
-        backgroundedProcesses = processes.subtracting(mapped.stale)
+        protectionState.synchronizedBackground(
+            processes,
+            stale: mapped.stale.intersection(processes)
+        )
+        return mapped.stale
     }
 
     func renewLeaseIfConnected() async throws {
@@ -678,7 +731,6 @@ actor ProcessGuardianClient {
 
     func invalidate() {
         protectionState.connectionLost()
-        backgroundedProcesses.removeAll()
         connection?.invalidate()
         connection = nil
         connectionIsHandshaken = false
@@ -1006,7 +1058,6 @@ actor ProcessGuardianClient {
     private func connectionInvalidated(_ invalidated: NSXPCConnection?) {
         if connection === invalidated {
             protectionState.connectionLost()
-            backgroundedProcesses.removeAll()
             connection = nil
             connectionIsHandshaken = false
         }

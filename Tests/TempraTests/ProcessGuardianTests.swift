@@ -87,6 +87,41 @@ struct ProcessGuardianTests {
         #expect(state.processesRequiringPreparation(from: [process]) == [process])
     }
 
+    @Test("Connection loss and PID reuse reconcile backgrounded protection state")
+    func backgroundedProtectionStateHandlesRecoveryAndPIDReuse() {
+        let original = clientProcessIdentity(pid: 2_010)
+        let reusedPID = ProcessIdentity(
+            pid: original.pid,
+            startTimeMicroseconds: original.startTimeMicroseconds + 500
+        )
+        let guardianInstanceID = UUID()
+        var state = ProcessGuardianProtectionState()
+
+        state.connected(to: guardianInstanceID)
+        state.preparedBackground([original], stale: [])
+        #expect(state.backgroundedProcesses == [original])
+        #expect(!state.requiresBackgroundSynchronization(with: [original]))
+
+        state.connectionLost()
+        #expect(state.connectionRecoveryIsPending)
+        #expect(state.processesRequiringBackgroundPreparation(from: [original]) == [original])
+        #expect(state.requiresBackgroundSynchronization(with: []))
+
+        state.connected(to: guardianInstanceID)
+        #expect(state.backgroundedProcesses.isEmpty)
+        #expect(state.restoredBackgroundedProcesses == [original])
+        #expect(state.requiresBackgroundSynchronization(with: []))
+
+        state.synchronizedBackground([], stale: [])
+        #expect(state.backgroundedProcesses.isEmpty)
+        #expect(state.restoredBackgroundedProcesses.isEmpty)
+        #expect(!state.requiresBackgroundSynchronization(with: []))
+
+        state.preparedBackground([original], stale: [])
+        state.preparedBackground([reusedPID], stale: [])
+        #expect(state.backgroundedProcesses == [reusedPID])
+    }
+
     @Test("Unchanged automatic resume state does not require synchronization")
     func unchangedAutomaticResumeStateSkipsSynchronization() {
         let process = clientProcessIdentity(pid: 2_009)
@@ -286,6 +321,189 @@ struct ProcessGuardianTests {
         #expect(response.applied == [sleeper.identity])
         #expect(!isBackgrounded(pid))
         #expect(try store.load().backgroundedProcesses.isEmpty)
+    }
+
+    @Test("Preparing a backgrounded process prunes exited backgrounded entries")
+    func prepareBackgroundPrunesExitedProcesses() async throws {
+        let (store, directoryURL) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        let exited = try startSleeper()
+        defer { stopSleeper(exited.process) }
+        let live = try startSleeper()
+        defer { stopSleeper(live.process) }
+        let sessionID = UUID()
+        let controller = ProcessGuardianStateController(journalStore: store)
+
+        let first = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 1,
+                action: .prepareBackground,
+                processes: [exited.identity]
+            ),
+            to: controller
+        )
+        #expect(first.errorCode == nil)
+        #expect(try store.load().backgroundedProcesses.map(\.process) == [exited.identity])
+
+        stopSleeper(exited.process)
+
+        let second = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 2,
+                action: .prepareBackground,
+                processes: [live.identity]
+            ),
+            to: controller
+        )
+
+        #expect(second.errorCode == nil)
+        #expect(second.applied == [live.identity])
+        #expect(second.stale.isEmpty)
+        #expect(second.failed.isEmpty)
+        #expect(try store.load().backgroundedProcesses.map(\.process) == [live.identity])
+    }
+
+    @Test("Preparing a reused PID prunes the stale backgrounded entry instead of failing")
+    func prepareBackgroundPrunesReusedPID() async throws {
+        let (store, directoryURL) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        let sleeper = try startSleeper()
+        defer { stopSleeper(sleeper.process) }
+        let olderIdentity = WatchdogProcessIdentity(
+            pid: sleeper.identity.pid,
+            startTimeMicroseconds: sleeper.identity.startTimeMicroseconds - 1_000
+        )
+        let identityOverrides = LockedIdentityOverrides(
+            overrides: [sleeper.identity.pid: olderIdentity]
+        )
+        let controller = ProcessGuardianStateController(
+            journalStore: store,
+            currentIdentityProvider: { pid in
+                if let override = identityOverrides.identity(for: pid) {
+                    return override
+                }
+                guard let current = LiveProcessSystemController.currentIdentity(for: pid) else {
+                    return nil
+                }
+                return WatchdogProcessIdentity(
+                    pid: current.pid,
+                    startTimeMicroseconds: current.startTimeMicroseconds
+                )
+            }
+        )
+        let sessionID = UUID()
+
+        let first = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 1,
+                action: .prepareBackground,
+                processes: [olderIdentity]
+            ),
+            to: controller
+        )
+        #expect(first.errorCode == nil)
+        #expect(first.applied == [olderIdentity])
+        #expect(try store.load().backgroundedProcesses.map(\.process) == [olderIdentity])
+
+        identityOverrides.set(sleeper.identity, for: sleeper.identity.pid)
+
+        let second = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 2,
+                action: .prepareBackground,
+                processes: [sleeper.identity]
+            ),
+            to: controller
+        )
+
+        #expect(second.errorCode == nil)
+        #expect(second.applied == [sleeper.identity])
+        #expect(second.stale.isEmpty)
+        #expect(second.failed.isEmpty)
+        #expect(try store.load().backgroundedProcesses.map(\.process) == [sleeper.identity])
+    }
+
+    @Test("Background synchronization reports stale requested identities even after pruning")
+    func backgroundSynchronizationReportsStaleRequestedIdentities() async throws {
+        let (store, directoryURL) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        let exited = try startSleeper()
+        defer { stopSleeper(exited.process) }
+        let live = try startSleeper()
+        defer { stopSleeper(live.process) }
+        let sessionID = UUID()
+        let controller = ProcessGuardianStateController(journalStore: store)
+
+        _ = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 1,
+                action: .prepareBackground,
+                processes: [exited.identity]
+            ),
+            to: controller
+        )
+        stopSleeper(exited.process)
+        _ = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 2,
+                action: .prepareBackground,
+                processes: [live.identity]
+            ),
+            to: controller
+        )
+
+        let response = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 3,
+                action: .synchronizeBackground,
+                processes: [exited.identity, live.identity]
+            ),
+            to: controller
+        )
+
+        #expect(response.errorCode == nil)
+        #expect(response.applied == [live.identity])
+        #expect(response.stale == [exited.identity])
+        #expect(response.failed.isEmpty)
+        #expect(try store.load().backgroundedProcesses.map(\.process) == [live.identity])
+    }
+
+    @Test("Disarm prunes exited backgrounded entries from the journal")
+    func disarmPrunesExitedBackgroundedProcesses() async throws {
+        let (store, directoryURL) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directoryURL) }
+        let sleeper = try startSleeper()
+        defer { stopSleeper(sleeper.process) }
+        let sessionID = UUID()
+        let controller = ProcessGuardianStateController(journalStore: store)
+
+        _ = await send(
+            try request(
+                sessionID: sessionID,
+                revision: 1,
+                action: .prepareBackground,
+                processes: [sleeper.identity]
+            ),
+            to: controller
+        )
+        stopSleeper(sleeper.process)
+
+        let response = await send(
+            try request(sessionID: sessionID, revision: 2, action: .disarm),
+            to: controller
+        )
+
+        #expect(response.errorCode == nil)
+        let state = try store.load()
+        #expect(state.backgroundedProcesses.isEmpty)
+        #expect(state.sessionID == nil)
     }
 
     @Test("Disarm releases stopped processes but keeps backgrounded ones guarded")
@@ -782,10 +1000,14 @@ struct ProcessGuardianTests {
     }
 
     private func stopSleeper(_ process: Process) {
-        _ = kill(process.processIdentifier, SIGCONT)
-        if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        _ = kill(pid, SIGCONT)
+        process.terminate()
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        while (process.isRunning || LiveProcessSystemController.currentIdentity(for: pid) != nil),
+              DispatchTime.now().uptimeNanoseconds < deadline {
+            usleep(1_000)
         }
     }
 
@@ -857,6 +1079,27 @@ private final class LockedGuardianClock: @unchecked Sendable {
         lock.lock()
         let addition = now.addingReportingOverflow(nanoseconds)
         now = addition.overflow ? .max : addition.partialValue
+        lock.unlock()
+    }
+}
+
+private final class LockedIdentityOverrides: @unchecked Sendable {
+    private let lock = NSLock()
+    private var overrides: [pid_t: WatchdogProcessIdentity]
+
+    init(overrides: [pid_t: WatchdogProcessIdentity]) {
+        self.overrides = overrides
+    }
+
+    func identity(for pid: pid_t) -> WatchdogProcessIdentity? {
+        lock.lock()
+        defer { lock.unlock() }
+        return overrides[pid]
+    }
+
+    func set(_ identity: WatchdogProcessIdentity, for pid: pid_t) {
+        lock.lock()
+        overrides[pid] = identity
         lock.unlock()
     }
 }
