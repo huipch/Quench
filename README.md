@@ -8,10 +8,10 @@
 A free menu bar app that slows down, pauses, or deprioritizes apps while you are not using them, and gives them back the moment you switch to them.</p>
 
 <p align="center">
-  <a href="https://github.com/huipengcheng/Quench/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/huipengcheng/Quench?label=release&color=1f6be0"></a>
+  <a href="https://github.com/huipch/Quench/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/huipch/Quench?label=release&color=1f6be0"></a>
   <img alt="macOS 14.2 or later" src="https://img.shields.io/badge/macOS-14.2%2B-1f6be0">
   <a href="LICENSE"><img alt="GPL-3.0 license" src="https://img.shields.io/badge/license-GPL--3.0-1f6be0"></a>
-  <a href="https://github.com/huipengcheng/Quench/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/huipengcheng/Quench/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/huipch/Quench/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/huipch/Quench/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
 > **Hard Fork Notice (GPL-3.0):** Quench is an independently maintained hard fork of [AxxzyWasTaken/Tempra](https://github.com/AxxzyWasTaken/Tempra), forked from `v0.4.0` under the GNU General Public License v3.0. Quench uses its own bundle identifier, helper/guardian Mach services, and preferences storage so it does not collide with upstream Tempra installations. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -24,7 +24,7 @@ A free menu bar app that slows down, pauses, or deprioritizes apps while you are
 </p>
 
 <p align="center">
-  <a href="https://github.com/huipengcheng/Quench/releases/latest"><strong>Download the latest DMG</strong></a>
+  <a href="https://github.com/huipch/Quench/releases/latest"><strong>Download the latest DMG</strong></a>
   &nbsp;·&nbsp;
   <a href="#install">Install</a>
   &nbsp;·&nbsp;
@@ -39,7 +39,7 @@ It is an open-source alternative to App Tamer. Same idea, no license fee, and th
 
 ## Install
 
-1. Download the DMG from the [latest release](https://github.com/huipengcheng/Quench/releases/latest) and drag Quench to Applications.
+1. Download the DMG from the [latest release](https://github.com/huipch/Quench/releases/latest) and drag Quench to Applications.
 2. Open it. macOS will refuse the first time, because the build is signed but not notarized. Open System Settings, go to Privacy & Security, scroll down and click Open Anyway. You only do this once.
 3. Quench lives in the menu bar. Click the CPU percentage to open it.
 
