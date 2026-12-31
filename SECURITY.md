@@ -16,11 +16,11 @@ they are.
 
 Quench does not auto-update by default, because local and unnotarized builds ship with automatic
 update checks disabled. A security fix reaches you when you download the new DMG from the
-[releases page](https://github.com/huipengcheng/Quench/releases/latest) or rebuild from source, and not before.
+[releases page](https://github.com/huipch/Quench/releases/latest) or rebuild from source, and not before.
 
 ## Reporting a vulnerability
 
-[Open a private security advisory](https://github.com/huipengcheng/Quench/security/advisories/new).
+[Open a private security advisory](https://github.com/huipch/Quench/security/advisories/new).
 Only you and the maintainer can see it until a fix ships.
 
 Do not open a public issue for a vulnerability, and do not post details anywhere else before the

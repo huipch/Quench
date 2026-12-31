@@ -9,7 +9,7 @@ BUNDLE_ID="io.github.huipengcheng.Quench"
 MIN_SYSTEM_VERSION="14.2"
 APP_VERSION="0.4.1"
 APP_BUILD="1"
-SPARKLE_FEED_URL="https://github.com/huipengcheng/Quench/releases/latest/download/appcast.xml"
+SPARKLE_FEED_URL="https://github.com/huipch/Quench/releases/latest/download/appcast.xml"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 SPARKLE_ENABLE_AUTOMATIC_CHECKS="${SPARKLE_ENABLE_AUTOMATIC_CHECKS:-false}"
 case "$SPARKLE_ENABLE_AUTOMATIC_CHECKS" in

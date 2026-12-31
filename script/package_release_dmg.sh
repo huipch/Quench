@@ -230,7 +230,7 @@ mkdir -p "$UPDATES_DIR"
 "$SPARKLE_GENERATE_APPCAST" \
   --account "$SPARKLE_ACCOUNT" \
   --download-url-prefix \
-  "https://github.com/huipengcheng/Quench/releases/download/v$APP_VERSION/" \
+  "https://github.com/huipch/Quench/releases/download/v$APP_VERSION/" \
   --maximum-deltas 0 \
   --versions "$APP_BUILD" \
   "$UPDATES_DIR"
